@@ -30,6 +30,63 @@ of truth for the project's evolution.
 
 ---
 
+## 2026-11-29 — Round 25: bootstrap of the stack on a fresh Linux host
+
+**Context:** the user asked to "levanta el código" (bring the stack up). The
+repository was clean on `develop` (`cab8e45`, v1.3.0), no containers were
+running and the MySQL volume was new. `make up` rebuilt the app image and
+started all seven services, but the first boot exposed four Linux-host-only
+issues that the macOS workflow had never hit.
+
+**What was wrong and how it was fixed:**
+
+- **TLS files were directories.** Compose bind-mounts
+  `docker/traefik/{cert,key}.pem`; when they do not exist on the host, Docker
+  creates empty *directories* at those paths, so `make certs` failed with
+  `open /certs/cert.pem: is a directory`. Removed the two empty directories,
+  ran `make certs` (the CA was regenerated — only `rootCA.pem` existed, its
+  key was missing) and recreated Traefik with
+  `docker compose up -d --force-recreate --no-deps traefik`, because the
+  container had cached the mount type as "directory".
+- **`storage/` was not writable by php-fpm.** Host files are owned by uid
+  `1000` with mode `775`; php-fpm runs as `www-data` (uid `82`), so Blade
+  compilation raised `tempnam(): file created in the system's temporary
+  directory` and every page answered 500 (`/up` included). Fixed with
+  `docker compose exec app chmod -R a+rwX storage bootstrap/cache`, run inside
+  the container because `bootstrap/cache/services.php` is root-owned.
+- **`APP_KEY` was empty for the running processes.** The entrypoint generated a
+  key into `.env`, but the container had already been created from an `.env`
+  whose `APP_KEY` was empty; Laravel reads the process value before the file,
+  so `config('app.key')` stayed empty and pages threw
+  `MissingAppKeyException`. Recreated only the app container
+  (`--force-recreate --no-deps app`) so it inherited the generated key.
+- **`package-lock.json` was rewritten by the node container's boot-time
+  `npm install`** (the known `name: html` + dropped `libc` fingerprint).
+  Restored with `git checkout -- package-lock.json`. The rewrite recurs on
+  every node container recreation until compose uses `npm ci`.
+
+**Also done:** `php artisan migrate --force` on the fresh MySQL volume (all
+migrations DONE, including `mcp_sessions`).
+
+**Verification:** with `--cacert docker/traefik/ca/rootCA.pem --resolve
+taskflow.josebianco.local:443:127.0.0.1`, HTTPS `/up`, `/`, `/login` and
+`/register` all answer **200**; nginx + php-fpm + supervised queue worker are
+running inside `app`; `make lint` green (PHPStan `[OK] No errors`, Pint 230
+files PASS, ESLint clean) and `make test` **383 passed** (2127 assertions).
+
+**Open items (host-side, need the maintainer):** the agent cannot write
+`/etc/hosts` (no passwordless sudo), so run `sudo make hosts`; `make trust-ca`
+is macOS-only (`security add-trusted-cert`) — on Linux import
+`docker/traefik/ca/rootCA.pem` into the browser's trust store instead. The CA
+was regenerated in this session, so a browser that trusted the previous CA
+needs to trust this one.
+
+**Status (end of session):** stack up and healthy, no application code
+changed; this DEVLOG entry is the only change, committed on a `feature/`
+branch to avoid writing to `develop` directly.
+
+---
+
 ## 2026-11-05 — Round 24: v1.3.0 released
 
 **Context:** the release round for **v1.3.0** — the PR to `main` was requested
