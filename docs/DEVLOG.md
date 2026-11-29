@@ -30,6 +30,51 @@ of truth for the project's evolution.
 
 ---
 
+## 2026-11-29 — Round 26: GitHub MCP 400 diagnosed on the Linux host
+
+**Context:** the user reported the `github` MCP component failing with
+`Error POSTing to endpoint: bad request: Authorization header is badly formatted
+(HTTP 400)` and asked for an investigation of project/global OpenCode config,
+startup behaviour, credentials and logs, without exposing any credential.
+
+**Root cause:** this is the host-side setup gap left by the move to Linux, not a
+code regression. `opencode.json` still carries the correct #111 shape:
+`mcp.servers.github` is a remote server at `https://api.githubcopilot.com/mcp/`
+with `oauth: false` and `Authorization: Bearer {file:~/.config/opencode/github-token}`.
+The persistent `opencode serve --service` process has **no** `GITHUB_TOKEN`/`GH_*`
+variables, and the referenced credential file
+`/home/bianquiviri/.config/opencode/github-token` does not exist. OpenCode logs
+`config file reference is missing or unreadable` for that exact path, expands the
+placeholder to an empty string, and sends the structurally invalid header
+`Authorization: Bearer `; GitHub answers 400. Reproducing that header with no
+token returned HTTP 400, while the same `initialize` request using the token the
+`gh` CLI already holds returned HTTP 200 — the endpoint, network and token are
+all viable.
+
+**Also observed (separate MCP issues, not this failure):** the project config
+still points `taskflow` at `/Users/bianquiviri/Code/taskflow/scripts/mcp-taskflow.sh`
+(macOS-only path) and launches Docker's gateway with `docker mcp gateway run`,
+which this host's Docker CLI does not provide (`docker: unknown command: docker mcp`).
+Neither produces the GitHub 400.
+
+**Recommended fix (host-side, not applied):** write the credential outside the
+repo and restart/reconnect OpenCode:
+`printf '%s' "$(gh auth token)" > ~/.config/opencode/github-token && chmod 600 ~/.config/opencode/github-token`.
+Keep `{file:...}` rather than `{env:GITHUB_TOKEN}` — the service process does not
+inherit shell variables. Verify with `opencode mcp list` (github → *connected*)
+and the absence of the missing-file warning in `~/.local/share/opencode/log/opencode.log`.
+
+**Verification:** `opencode mcp list` reproduced the failure; the log confirms the
+missing file and the 400; empty-Bearer probe 400 vs `gh` credential 200; global
+`cli.json`/`service.json` contain no GitHub override; `opencode.json` parses and
+still has `oauth: false`. No application code changed.
+
+**Status (end of session):** this DEVLOG entry is the only repository change,
+committed on `feature/devlog-linux-bootstrap`. The GitHub token file remains a
+maintainer-side step; no secret was written to the repository or to this log.
+
+---
+
 ## 2026-11-29 — Round 25: bootstrap of the stack on a fresh Linux host
 
 **Context:** the user asked to "levanta el código" (bring the stack up). The
