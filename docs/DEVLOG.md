@@ -57,21 +57,24 @@ still points `taskflow` at `/Users/bianquiviri/Code/taskflow/scripts/mcp-taskflo
 which this host's Docker CLI does not provide (`docker: unknown command: docker mcp`).
 Neither produces the GitHub 400.
 
-**Recommended fix (host-side, not applied):** write the credential outside the
-repo and restart/reconnect OpenCode:
-`printf '%s' "$(gh auth token)" > ~/.config/opencode/github-token && chmod 600 ~/.config/opencode/github-token`.
-Keep `{file:...}` rather than `{env:GITHUB_TOKEN}` — the service process does not
-inherit shell variables. Verify with `opencode mcp list` (github → *connected*)
-and the absence of the missing-file warning in `~/.local/share/opencode/log/opencode.log`.
+**Fix applied (host-side):** the credential was written outside the repo with
+`printf '%s' "$(gh auth token)" > ~/.config/opencode/github-token`, then
+`chmod 600 ~/.config/opencode/github-token`. The `{file:...}` substitution was
+kept rather than `{env:GITHUB_TOKEN}` — the service process does not inherit
+shell variables. No restart was needed for new connections: OpenCode re-reads the
+project config per session/connection.
 
-**Verification:** `opencode mcp list` reproduced the failure; the log confirms the
-missing file and the 400; empty-Bearer probe 400 vs `gh` credential 200; global
-`cli.json`/`service.json` contain no GitHub override; `opencode.json` parses and
-still has `oauth: false`. No application code changed.
+**Verification:** `opencode mcp list` first reproduced the failure; the log
+confirmed the missing file and the 400; an empty-Bearer probe returned 400 while
+the `gh` credential returned 200. After creating the file, `opencode mcp list`
+reports `github — connected` with no new missing-credential warning, and the
+GitHub MCP tools became available in this session. Global `cli.json`/`service.json`
+contain no GitHub override; `opencode.json` parses and still has `oauth: false`.
+No application code changed.
 
-**Status (end of session):** this DEVLOG entry is the only repository change,
-committed on `feature/devlog-linux-bootstrap`. The GitHub token file remains a
-maintainer-side step; no secret was written to the repository or to this log.
+**Status (end of session):** the DEVLOG entry is the only repository change,
+committed on `feature/devlog-linux-bootstrap`. The credential file stays outside
+the working tree; no secret was written to the repository or to this log.
 
 ---
 
