@@ -51,17 +51,18 @@
           "gateway",
           "run"
         ]
-      }
-    },
-    "taskflow": {
-      "type": "local",
-      "command": [
-        "/Users/bianquiviri/Code/taskflow/scripts/mcp-taskflow.sh"
-      ],
-      "enabled": true,
-      "env": {
-        "APP_ENV": "local",
-        "MCP_USER_EMAIL": "owner@taskflow.test"
+      },
+      "taskflow": {
+        "type": "local",
+        "command": [
+          "sh",
+          "scripts/mcp-taskflow.sh"
+        ],
+        "enabled": true,
+        "environment": {
+          "APP_ENV": "local",
+          "MCP_USER_EMAIL": "owner@taskflow.test"
+        }
       }
     }
   },

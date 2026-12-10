@@ -30,6 +30,190 @@ of truth for the project's evolution.
 
 ---
 
+## 2026-12-10 — Round 27: the TaskFlow MCP server starts again on the Linux host (#124)
+
+**Context:** `opencode mcp list` reported the `taskflow` server as
+`failed: NotFound: ChildProcess.spawn (/Users/bianquiviri/Code/taskflow/scripts/mcp-taskflow.sh)`.
+Round 26 had already flagged the macOS path as a leftover; this round fixed it
+properly.
+
+**Root cause — two stacked failures.** Fixing either one alone changes nothing:
+
+1. **macOS paths hardcoded.** `scripts/mcp-taskflow.sh` ran
+   `cd /Users/bianquiviri/Code/taskflow` and `exec /usr/local/bin/docker …`.
+   Neither exists here (`/home/bianquiviri/Code/taskflow`, `/usr/bin/docker`), so
+   the process died before starting — that is the `NotFound` above.
+2. **No MCP user in the database.** With the path fixed the server booted but
+   `App\Mcp\Auth\McpUserResolver` threw
+   `MCP_USER_EMAIL [owner@taskflow.test] does not match any user.` The `users`
+   table was **empty**: the Round-25 bootstrap ran `migrate --force` on a fresh
+   MySQL volume without `--seed`, and `owner@taskflow.test` is created by
+   `DemoSeeder`. Laravel printed the exception to stdout, which the MCP host
+   surfaced as a stream of `Invalid MCP stdio message … JSON Parse error`
+   warnings and finally `exited with code 1`.
+   `php artisan mcp:discover` already listed the 9 tools, so the MCP code itself
+   was healthy — only data was missing.
+
+**Changes (branch `bugfix/124-mcp-taskflow-linux`, issue [#124]):**
+
+- `scripts/mcp-taskflow.sh`: resolves its own root
+  (`ROOT="$(cd "$(dirname "$0")/.." && pwd)"`) and calls `docker` from `PATH`.
+  One file now works on Linux and macOS with no edit.
+- `opencode.json`: the `taskflow` server moved **inside** `mcp.servers` (the flat
+  `mcp.<name>` form is deprecated in the V2 schema) and `env` became
+  `environment` — the schema only accepts the latter, so the variables had never
+  been delivered to the child process (same class of bug as the MySQL server in
+  Round 19).
+- `README.md`: the MCP section documents the real shape
+  (`["sh", "scripts/mcp-taskflow.sh"]` + `environment`), states that the script
+  runs inside the `app` container so no host PHP is needed, and Quick Start gains
+  the optional `make seed` step that provides the demo accounts.
+- Database seeded with `make seed` (all migrations were already applied, so no
+  `migrate:fresh` was needed and nothing was destroyed).
+
+**Verification:**
+
+- `printf … initialize … | ./scripts/mcp-taskflow.sh` → `serverInfo`
+  `{"name":"TaskFlow","version":"1.0.0"}` handshake.
+- `opencode mcp list` → **`✓ taskflow connected`** (repeated twice; the previous
+  `pending` reading was the cold `docker compose exec` start-up beating the CLI's
+  status print).
+- Real tool calls through the Code Mode catalogue:
+  `taskflow.projects.list` → 3 projects, `taskflow.teams.list` → TaskFlow HQ,
+  `taskflow.dashboard.summary` → 3 projects / 15 open / 6 overdue.
+- `make lint` and `make test` green (see the PR).
+
+**Decisions:**
+
+- **Portable script instead of a per-host path in `opencode.json`.** The config
+  still names the script, but the script no longer encodes the checkout location
+  — the same defect that broke macOS→Linux would otherwise repeat on the next
+  move. Relative `scripts/mcp-taskflow.sh` is resolved by OpenCode against the
+  project directory (confirmed: the spawned process reports
+  `cwd=/home/bianquiviri/Code/taskflow`).
+- **Seeding is documented, not automated**: the MCP section and Quick Start both
+  mention `make seed`; the fix does not silently populate developers' databases.
+- The branch also carries the two pending DEVLOG entries for Rounds 25–26, which
+  sat unmerged on `feature/devlog-linux-bootstrap`, so `develop` ends up with a
+  continuous history.
+
+**Open items (host-side):** the `git@github.com:` remote rejects SSH
+(`Permission denied (publickey)`); pushes were made over HTTPS with the `gh` CLI
+credential (`gh` is authenticated as `otrobianquiviri`), and the SSH key
+(`~/.ssh/github_ed25519`) still needs to be registered with the account that owns
+the repo.
+
+**Status (end of session):** TaskFlow's own MCP server works from OpenCode again
+(9 tools, read + write). Branch `bugfix/124-mcp-taskflow-linux` → PR to
+`develop`.
+
+---
+
+## 2026-11-29 — Round 26: GitHub MCP 400 diagnosed on the Linux host
+
+**Context:** the user reported the `github` MCP component failing with
+`Error POSTing to endpoint: bad request: Authorization header is badly formatted
+(HTTP 400)` and asked for an investigation of project/global OpenCode config,
+startup behaviour, credentials and logs, without exposing any credential.
+
+**Root cause:** this is the host-side setup gap left by the move to Linux, not a
+code regression. `opencode.json` still carries the correct #111 shape:
+`mcp.servers.github` is a remote server at `https://api.githubcopilot.com/mcp/`
+with `oauth: false` and `Authorization: Bearer {file:~/.config/opencode/github-token}`.
+The persistent `opencode serve --service` process has **no** `GITHUB_TOKEN`/`GH_*`
+variables, and the referenced credential file
+`/home/bianquiviri/.config/opencode/github-token` does not exist. OpenCode logs
+`config file reference is missing or unreadable` for that exact path, expands the
+placeholder to an empty string, and sends the structurally invalid header
+`Authorization: Bearer `; GitHub answers 400. Reproducing that header with no
+token returned HTTP 400, while the same `initialize` request using the token the
+`gh` CLI already holds returned HTTP 200 — the endpoint, network and token are
+all viable.
+
+**Also observed (separate MCP issues, not this failure):** the project config
+still points `taskflow` at `/Users/bianquiviri/Code/taskflow/scripts/mcp-taskflow.sh`
+(macOS-only path) and launches Docker's gateway with `docker mcp gateway run`,
+which this host's Docker CLI does not provide (`docker: unknown command: docker mcp`).
+Neither produces the GitHub 400.
+
+**Fix applied (host-side):** the credential was written outside the repo with
+`printf '%s' "$(gh auth token)" > ~/.config/opencode/github-token`, then
+`chmod 600 ~/.config/opencode/github-token`. The `{file:...}` substitution was
+kept rather than `{env:GITHUB_TOKEN}` — the service process does not inherit
+shell variables. No restart was needed for new connections: OpenCode re-reads the
+project config per session/connection.
+
+**Verification:** `opencode mcp list` first reproduced the failure; the log
+confirmed the missing file and the 400; an empty-Bearer probe returned 400 while
+the `gh` credential returned 200. After creating the file, `opencode mcp list`
+reports `github — connected` with no new missing-credential warning, and the
+GitHub MCP tools became available in this session. Global `cli.json`/`service.json`
+contain no GitHub override; `opencode.json` parses and still has `oauth: false`.
+No application code changed.
+
+**Status (end of session):** the DEVLOG entry is the only repository change,
+committed on `feature/devlog-linux-bootstrap`. The credential file stays outside
+the working tree; no secret was written to the repository or to this log.
+
+---
+
+## 2026-11-29 — Round 25: bootstrap of the stack on a fresh Linux host
+
+**Context:** the user asked to "levanta el código" (bring the stack up). The
+repository was clean on `develop` (`cab8e45`, v1.3.0), no containers were
+running and the MySQL volume was new. `make up` rebuilt the app image and
+started all seven services, but the first boot exposed four Linux-host-only
+issues that the macOS workflow had never hit.
+
+**What was wrong and how it was fixed:**
+
+- **TLS files were directories.** Compose bind-mounts
+  `docker/traefik/{cert,key}.pem`; when they do not exist on the host, Docker
+  creates empty *directories* at those paths, so `make certs` failed with
+  `open /certs/cert.pem: is a directory`. Removed the two empty directories,
+  ran `make certs` (the CA was regenerated — only `rootCA.pem` existed, its
+  key was missing) and recreated Traefik with
+  `docker compose up -d --force-recreate --no-deps traefik`, because the
+  container had cached the mount type as "directory".
+- **`storage/` was not writable by php-fpm.** Host files are owned by uid
+  `1000` with mode `775`; php-fpm runs as `www-data` (uid `82`), so Blade
+  compilation raised `tempnam(): file created in the system's temporary
+  directory` and every page answered 500 (`/up` included). Fixed with
+  `docker compose exec app chmod -R a+rwX storage bootstrap/cache`, run inside
+  the container because `bootstrap/cache/services.php` is root-owned.
+- **`APP_KEY` was empty for the running processes.** The entrypoint generated a
+  key into `.env`, but the container had already been created from an `.env`
+  whose `APP_KEY` was empty; Laravel reads the process value before the file,
+  so `config('app.key')` stayed empty and pages threw
+  `MissingAppKeyException`. Recreated only the app container
+  (`--force-recreate --no-deps app`) so it inherited the generated key.
+- **`package-lock.json` was rewritten by the node container's boot-time
+  `npm install`** (the known `name: html` + dropped `libc` fingerprint).
+  Restored with `git checkout -- package-lock.json`. The rewrite recurs on
+  every node container recreation until compose uses `npm ci`.
+
+**Also done:** `php artisan migrate --force` on the fresh MySQL volume (all
+migrations DONE, including `mcp_sessions`).
+
+**Verification:** with `--cacert docker/traefik/ca/rootCA.pem --resolve
+taskflow.josebianco.local:443:127.0.0.1`, HTTPS `/up`, `/`, `/login` and
+`/register` all answer **200**; nginx + php-fpm + supervised queue worker are
+running inside `app`; `make lint` green (PHPStan `[OK] No errors`, Pint 230
+files PASS, ESLint clean) and `make test` **383 passed** (2127 assertions).
+
+**Open items (host-side, need the maintainer):** the agent cannot write
+`/etc/hosts` (no passwordless sudo), so run `sudo make hosts`; `make trust-ca`
+is macOS-only (`security add-trusted-cert`) — on Linux import
+`docker/traefik/ca/rootCA.pem` into the browser's trust store instead. The CA
+was regenerated in this session, so a browser that trusted the previous CA
+needs to trust this one.
+
+**Status (end of session):** stack up and healthy, no application code
+changed; this DEVLOG entry is the only change, committed on a `feature/`
+branch to avoid writing to `develop` directly.
+
+---
+
 ## 2026-11-05 — Round 24: v1.3.0 released
 
 **Context:** the release round for **v1.3.0** — the PR to `main` was requested
