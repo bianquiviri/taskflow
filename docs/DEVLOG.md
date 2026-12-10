@@ -30,6 +30,85 @@ of truth for the project's evolution.
 
 ---
 
+## 2026-12-10 — Round 27: the TaskFlow MCP server starts again on the Linux host (#124)
+
+**Context:** `opencode mcp list` reported the `taskflow` server as
+`failed: NotFound: ChildProcess.spawn (/Users/bianquiviri/Code/taskflow/scripts/mcp-taskflow.sh)`.
+Round 26 had already flagged the macOS path as a leftover; this round fixed it
+properly.
+
+**Root cause — two stacked failures.** Fixing either one alone changes nothing:
+
+1. **macOS paths hardcoded.** `scripts/mcp-taskflow.sh` ran
+   `cd /Users/bianquiviri/Code/taskflow` and `exec /usr/local/bin/docker …`.
+   Neither exists here (`/home/bianquiviri/Code/taskflow`, `/usr/bin/docker`), so
+   the process died before starting — that is the `NotFound` above.
+2. **No MCP user in the database.** With the path fixed the server booted but
+   `App\Mcp\Auth\McpUserResolver` threw
+   `MCP_USER_EMAIL [owner@taskflow.test] does not match any user.` The `users`
+   table was **empty**: the Round-25 bootstrap ran `migrate --force` on a fresh
+   MySQL volume without `--seed`, and `owner@taskflow.test` is created by
+   `DemoSeeder`. Laravel printed the exception to stdout, which the MCP host
+   surfaced as a stream of `Invalid MCP stdio message … JSON Parse error`
+   warnings and finally `exited with code 1`.
+   `php artisan mcp:discover` already listed the 9 tools, so the MCP code itself
+   was healthy — only data was missing.
+
+**Changes (branch `bugfix/124-mcp-taskflow-linux`, issue [#124]):**
+
+- `scripts/mcp-taskflow.sh`: resolves its own root
+  (`ROOT="$(cd "$(dirname "$0")/.." && pwd)"`) and calls `docker` from `PATH`.
+  One file now works on Linux and macOS with no edit.
+- `opencode.json`: the `taskflow` server moved **inside** `mcp.servers` (the flat
+  `mcp.<name>` form is deprecated in the V2 schema) and `env` became
+  `environment` — the schema only accepts the latter, so the variables had never
+  been delivered to the child process (same class of bug as the MySQL server in
+  Round 19).
+- `README.md`: the MCP section documents the real shape
+  (`["sh", "scripts/mcp-taskflow.sh"]` + `environment`), states that the script
+  runs inside the `app` container so no host PHP is needed, and Quick Start gains
+  the optional `make seed` step that provides the demo accounts.
+- Database seeded with `make seed` (all migrations were already applied, so no
+  `migrate:fresh` was needed and nothing was destroyed).
+
+**Verification:**
+
+- `printf … initialize … | ./scripts/mcp-taskflow.sh` → `serverInfo`
+  `{"name":"TaskFlow","version":"1.0.0"}` handshake.
+- `opencode mcp list` → **`✓ taskflow connected`** (repeated twice; the previous
+  `pending` reading was the cold `docker compose exec` start-up beating the CLI's
+  status print).
+- Real tool calls through the Code Mode catalogue:
+  `taskflow.projects.list` → 3 projects, `taskflow.teams.list` → TaskFlow HQ,
+  `taskflow.dashboard.summary` → 3 projects / 15 open / 6 overdue.
+- `make lint` and `make test` green (see the PR).
+
+**Decisions:**
+
+- **Portable script instead of a per-host path in `opencode.json`.** The config
+  still names the script, but the script no longer encodes the checkout location
+  — the same defect that broke macOS→Linux would otherwise repeat on the next
+  move. Relative `scripts/mcp-taskflow.sh` is resolved by OpenCode against the
+  project directory (confirmed: the spawned process reports
+  `cwd=/home/bianquiviri/Code/taskflow`).
+- **Seeding is documented, not automated**: the MCP section and Quick Start both
+  mention `make seed`; the fix does not silently populate developers' databases.
+- The branch also carries the two pending DEVLOG entries for Rounds 25–26, which
+  sat unmerged on `feature/devlog-linux-bootstrap`, so `develop` ends up with a
+  continuous history.
+
+**Open items (host-side):** the `git@github.com:` remote rejects SSH
+(`Permission denied (publickey)`); pushes were made over HTTPS with the `gh` CLI
+credential (`gh` is authenticated as `otrobianquiviri`), and the SSH key
+(`~/.ssh/github_ed25519`) still needs to be registered with the account that owns
+the repo.
+
+**Status (end of session):** TaskFlow's own MCP server works from OpenCode again
+(9 tools, read + write). Branch `bugfix/124-mcp-taskflow-linux` → PR to
+`develop`.
+
+---
+
 ## 2026-11-29 — Round 26: GitHub MCP 400 diagnosed on the Linux host
 
 **Context:** the user reported the `github` MCP component failing with

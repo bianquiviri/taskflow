@@ -50,6 +50,7 @@ make hosts    # adds the local domain to /etc/hosts (one-time, asks for admin)
 make certs    # generates the TLS certificate in Docker (one-time)
 make up       # build & start the full stack (installs deps + app key automatically)
 make migrate  # run database migrations
+make seed     # optional: demo dataset (owner@taskflow.test / password)
 ```
 
 Open **https://taskflow.josebianco.local** and your work is live over HTTPS.
@@ -156,18 +157,26 @@ php artisan mcp:discover   # list the registered MCP elements
 `opencode.json` wires it as the `taskflow` local server:
 
 ```jsonc
-"taskflow": {
-  "type": "local",
-  "command": ["/Users/bianquiviri/Code/taskflow/scripts/mcp-taskflow.sh"],
-  "enabled": true,
-  "env": { "APP_ENV": "local", "MCP_USER_EMAIL": "owner@taskflow.test" }
+"servers": {
+  "taskflow": {
+    "type": "local",
+    "command": ["sh", "scripts/mcp-taskflow.sh"],
+    "enabled": true,
+    "environment": { "APP_ENV": "local", "MCP_USER_EMAIL": "owner@taskflow.test" }
+  }
 }
 ```
+
+`scripts/mcp-taskflow.sh` resolves its own location and runs
+`php artisan mcp:serve` inside the `app` container through `docker compose exec`,
+so it needs no PHP on the host and works from a checkout at any path.
 
 The server authenticates as the configured user — `MCP_USER_ID` or
 `MCP_USER_EMAIL` (it throws a clear error when neither is set) — and runs every
 tool through the same policies/services as the HTTP layer, addressing tasks and
-projects by their encrypted route keys.
+projects by their encrypted route keys. The default user comes from the demo
+seeder, so seed the database once (`make seed`, see *Quick Start*) or point
+`MCP_USER_EMAIL` at an existing account.
 
 **Tools exposed by the TaskFlow server:**
 
@@ -192,7 +201,7 @@ queued notification email on task changes.
 
 **MCP user:** by default the server acts as the dev seeder account
 `owner@taskflow.test` (via `MCP_USER_EMAIL`); set `MCP_USER_ID` (or change
-`MCP_USER_EMAIL`) in the `taskflow` server env to act as another user.
+`MCP_USER_EMAIL`) in the `taskflow` server `environment` to act as another user.
 
 ## GitFlow
 
